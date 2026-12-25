@@ -10,7 +10,7 @@
     <packaging>jar</packaging>
 
     <name>OpenDAL Spring Boot Starter</name>
-    <description>Community-maintained unofficial Spring Boot Starter and Spring Resource integration for Apache OpenDAL</description>
+    <description>Spring Boot Starter and Resource integration for Apache OpenDAL™ (community-supported).</description>
     <url>https://github.com/opendal-contrib/opendal-spring-boot-starter</url>
 
     <licenses>

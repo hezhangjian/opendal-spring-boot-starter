@@ -3,9 +3,9 @@
 [![CI](https://github.com/opendal-contrib/opendal-spring-boot-starter/actions/workflows/ci.yml/badge.svg)](https://github.com/opendal-contrib/opendal-spring-boot-starter/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-Community-maintained **unofficial** Spring Boot Starter and Spring `Resource` integration for [Apache OpenDAL™](https://opendal.apache.org/).
+Spring Boot Starter and Resource integration for [Apache OpenDAL™](https://opendal.apache.org/) (community-supported).
 
-> **Disclaimer:** This project is maintained by the `opendal-contrib` community and is **not** an official Apache Software Foundation (ASF) project. Apache OpenDAL, OpenDAL, and Apache are trademarks of the Apache Software Foundation.
+> **Note:** This project is maintained by members of the Apache OpenDAL™ community as a community-supported integration under `opendal-contrib`. It is developed and released independently outside the Apache Software Foundation (ASF) release process. Apache OpenDAL, OpenDAL, and Apache are trademarks of the Apache Software Foundation.
 
 ## Features
 
