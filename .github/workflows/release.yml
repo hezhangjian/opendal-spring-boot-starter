@@ -74,8 +74,8 @@ jobs:
           java-version: "17"
           cache: maven
           server-id: central
-          server-username: CENTRAL_USERNAME
-          server-password: CENTRAL_PASSWORD
+          server-username-env-var: CENTRAL_USERNAME
+          server-password-env-var: CENTRAL_PASSWORD
 
       - name: Import GPG private key
         env:
