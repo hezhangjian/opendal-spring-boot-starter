@@ -19,6 +19,8 @@ package io.github.opendal.spring.boot.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.fasterxml.jackson.annotation.JsonSubTypes;
+import com.fasterxml.jackson.annotation.JsonTypeInfo;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
@@ -42,10 +44,22 @@ import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 
 class OpenDALTemplateTest {
 
     public record UserProfile(String userName, int score, Instant updatedAt) {}
+
+    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.PROPERTY, property = "kind")
+    @JsonSubTypes({
+        @JsonSubTypes.Type(value = EmailEvent.class, name = "email"),
+        @JsonSubTypes.Type(value = SmsEvent.class, name = "sms")
+    })
+    sealed interface NotificationEvent permits EmailEvent, SmsEvent {}
+
+    public record EmailEvent(String address) implements NotificationEvent {}
+
+    public record SmsEvent(String phoneNumber) implements NotificationEvent {}
 
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(JacksonAutoConfiguration.class, OpenDALAutoConfiguration.class));
@@ -145,6 +159,55 @@ class OpenDALTemplateTest {
                             new JacksonOpenDALSerializer<>(mapper, new TypeReference<List<UserProfile>>() {}));
                     listOps.write("users/batch.json", List.of(profile));
                     assertThat(listOps.read("users/batch.json")).containsExactly(profile);
+
+                    OpenDALOperations<List<NotificationEvent>> polymorphicListOps = template.ops(
+                            new JacksonOpenDALSerializer<>(mapper, new TypeReference<List<NotificationEvent>>() {}));
+                    List<NotificationEvent> events =
+                            List.of(new EmailEvent("alice@example.com"), new SmsEvent("+12025550123"));
+                    polymorphicListOps.write("events/batch.json", events);
+                    assertThat(new String(operator.read("events/batch.json"), StandardCharsets.UTF_8))
+                            .contains("\"kind\":\"email\"")
+                            .contains("\"kind\":\"sms\"");
+                    assertThat(polymorphicListOps.read("events/batch.json")).isEqualTo(events);
+                });
+    }
+
+    @Test
+    void doesNotFailWhenMultipleNonPrimaryObjectMappersExist() {
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(OpenDALAutoConfiguration.class))
+                .withUserConfiguration(TwoNonPrimaryObjectMappersConfig.class)
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    assertThat(context).hasSingleBean(OpenDALSerializerFactory.class);
+                    assertThat(context).doesNotHaveBean(OpenDALTemplate.class);
+                });
+
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(OpenDALAutoConfiguration.class))
+                .withUserConfiguration(TwoNonPrimaryObjectMappersConfig.class)
+                .withPropertyValues("opendal.scheme=memory")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    OpenDALTemplate template = context.getBean(OpenDALTemplate.class);
+                    UserProfile profile = new UserProfile("Dana", 11, Instant.EPOCH);
+                    template.ops(UserProfile.class).write("users/dana.json", profile);
+                    assertThat(template.ops(UserProfile.class).read("users/dana.json"))
+                            .isEqualTo(profile);
+                });
+
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(OpenDALAutoConfiguration.class))
+                .withUserConfiguration(PrimaryAndSecondaryObjectMappersConfig.class)
+                .withPropertyValues("opendal.scheme=memory")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    OpenDALTemplate template = context.getBean(OpenDALTemplate.class);
+                    Operator operator = context.getBean(Operator.class);
+                    UserProfile profile = new UserProfile("Eli", 15, Instant.EPOCH);
+                    template.ops(UserProfile.class).write("users/eli.json", profile);
+                    assertThat(new String(operator.read("users/eli.json"), StandardCharsets.UTF_8))
+                            .contains("\"user_name\":\"Eli\"");
                 });
     }
 
@@ -240,6 +303,39 @@ class OpenDALTemplateTest {
         @Bean(destroyMethod = "close")
         Operator customOperator() {
             return Operator.of("memory", Map.of());
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class TwoNonPrimaryObjectMappersConfig {
+
+        @Bean
+        ObjectMapper firstObjectMapper() {
+            return new ObjectMapper().findAndRegisterModules();
+        }
+
+        @Bean
+        ObjectMapper secondObjectMapper() {
+            return new ObjectMapper()
+                    .findAndRegisterModules()
+                    .setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE);
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    static class PrimaryAndSecondaryObjectMappersConfig {
+
+        @Bean
+        @Primary
+        ObjectMapper primarySnakeCaseMapper() {
+            return new ObjectMapper()
+                    .findAndRegisterModules()
+                    .setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE);
+        }
+
+        @Bean
+        ObjectMapper secondaryCamelCaseMapper() {
+            return new ObjectMapper().findAndRegisterModules();
         }
     }
 }

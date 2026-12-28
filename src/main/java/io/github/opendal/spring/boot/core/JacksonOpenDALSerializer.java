@@ -54,7 +54,7 @@ public class JacksonOpenDALSerializer<T> implements OpenDALSerializer<T> {
     public byte[] serialize(T value) {
         Objects.requireNonNull(value, "value must not be null");
         try {
-            return objectMapper.writeValueAsBytes(value);
+            return objectMapper.writerFor(javaType).writeValueAsBytes(value);
         } catch (IOException ex) {
             throw new OpenDALSerializationException(
                     "Failed to serialize value of type " + javaType.toCanonical() + " as JSON", ex);

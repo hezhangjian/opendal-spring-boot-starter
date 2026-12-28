@@ -45,6 +45,6 @@ public class OpenDALReactiveAutoConfiguration {
             AsyncOperator asyncOperator,
             OpenDALSerializerFactory serializerFactory,
             ObjectProvider<OpenDALOperatorRegistry> registryProvider) {
-        return new ReactiveOpenDALTemplate(asyncOperator, serializerFactory, registryProvider.getIfAvailable());
+        return new ReactiveOpenDALTemplate(asyncOperator, serializerFactory, registryProvider.getIfUnique());
     }
 }

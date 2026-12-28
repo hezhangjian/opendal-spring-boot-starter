@@ -116,7 +116,7 @@ public class OpenDALAutoConfiguration {
             OpenDALSerializerFactory serializerFactory,
             ObjectProvider<OpenDALOperatorRegistry> registryProvider) {
         return new OpenDALTemplate(
-                operator, asyncOperatorProvider.getIfAvailable(), serializerFactory, registryProvider.getIfAvailable());
+                operator, asyncOperatorProvider.getIfUnique(), serializerFactory, registryProvider.getIfUnique());
     }
 
     @Configuration(proxyBeanMethods = false)
@@ -126,7 +126,7 @@ public class OpenDALAutoConfiguration {
         @Bean
         @ConditionalOnMissingBean(OpenDALSerializerFactory.class)
         OpenDALSerializerFactory jacksonOpenDALSerializerFactory(ObjectProvider<ObjectMapper> objectMapperProvider) {
-            ObjectMapper objectMapper = objectMapperProvider.getIfAvailable();
+            ObjectMapper objectMapper = objectMapperProvider.getIfUnique();
             return objectMapper != null
                     ? new JacksonOpenDALSerializerFactory(objectMapper)
                     : new JacksonOpenDALSerializerFactory();
