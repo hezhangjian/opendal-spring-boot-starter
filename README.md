@@ -14,6 +14,7 @@ Spring Boot Starter and Resource integration for [Apache OpenDAL™](https://ope
 - **Built-in Layers & Customizers**: Declaratively configure `RetryLayer`, `TimeoutLayer`, `ConcurrentLimitLayer`, `ThrottleLayer`, `LoggingLayer`, and `MimeGuessLayer`, or attach custom layers via `OpenDALOperatorCustomizer`.
 - **Multi-Backend Support**: Register multiple named storage backends under `opendal.operators.*` and access them via `OpenDALOperatorRegistry` or `opendal+<name>://...` URIs.
 - **Spring `Resource` & `ProtocolResolver`**: Inject and stream objects directly with `@Value("opendal://path/to/file") Resource`, `WritableResource`, and `ResourceLoader.getResource(...)`.
+- **Typed `OpenDALTemplate` & `ReactiveOpenDALTemplate`**: Serialize and deserialize Java objects (via Spring Boot's `ObjectMapper` or custom `OpenDALSerializer`), raw `byte[]`, and UTF-8 `String` values across blocking, `CompletableFuture`, and cold Project Reactor (`Mono` / `Flux`) pipelines.
 - **Optional Actuator Health Indicator**: Automatically registers `OpenDALHealthIndicator` when `spring-boot-actuator` is on the classpath.
 - **Lightweight Dependency Footprint**: Depends only on the pure-Java `org.apache.opendal:opendal:0.51.0` artifact—does **not** bundle the ~200 MB `all` classifier JAR transitively.
 
@@ -201,6 +202,65 @@ public class ReportRepository {
     }
 }
 ```
+
+### 4. Typed Object Operations with `OpenDALTemplate` & `ReactiveOpenDALTemplate`
+
+When `com.fasterxml.jackson.core:jackson-databind` is on the classpath (included by `spring-boot-starter-json` / `spring-boot-starter-web` / `spring-boot-starter-webflux`), `OpenDALTemplate` automatically uses Spring Boot's `ObjectMapper` bean to serialize Java records and POJOs (`byte[]` is passed through directly and `String` uses UTF-8):
+
+```java
+import io.github.opendal.spring.boot.core.OpenDALOperations;
+import io.github.opendal.spring.boot.core.OpenDALTemplate;
+import org.springframework.stereotype.Service;
+
+@Service
+public class UserProfileStore {
+
+    public record UserProfile(String id, String displayName) {}
+
+    private final OpenDALOperations<UserProfile> profiles;
+
+    public UserProfileStore(OpenDALTemplate template) {
+        this.profiles = template.ops(UserProfile.class);
+    }
+
+    public void save(UserProfile profile) {
+        profiles.write("profiles/" + profile.id() + ".json", profile);
+    }
+
+    public UserProfile load(String id) {
+        return profiles.read("profiles/" + id + ".json");
+    }
+}
+```
+
+When Project Reactor (`io.projectreactor:reactor-core`, included by `spring-boot-starter-webflux`) is on the classpath, `ReactiveOpenDALTemplate` is also auto-configured with cold, lazy `Mono` and `Flux` operations:
+
+```java
+import io.github.opendal.spring.boot.reactive.ReactiveOpenDALOperations;
+import io.github.opendal.spring.boot.reactive.ReactiveOpenDALTemplate;
+import org.springframework.stereotype.Service;
+import reactor.core.publisher.Mono;
+
+@Service
+public class ReactiveProfileStore {
+
+    private final ReactiveOpenDALOperations<UserProfileStore.UserProfile> profiles;
+
+    public ReactiveProfileStore(ReactiveOpenDALTemplate template) {
+        this.profiles = template.ops(UserProfileStore.UserProfile.class);
+    }
+
+    public Mono<Void> save(UserProfileStore.UserProfile profile) {
+        return profiles.write("profiles/" + profile.id() + ".json", profile);
+    }
+
+    public Mono<UserProfileStore.UserProfile> load(String id) {
+        return profiles.read("profiles/" + id + ".json");
+    }
+}
+```
+
+Both templates also target named backends via `template.forOperator("archive")`.
 
 ## Multi-Backend Configuration
 

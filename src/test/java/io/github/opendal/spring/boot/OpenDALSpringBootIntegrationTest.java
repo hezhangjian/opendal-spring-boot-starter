@@ -20,9 +20,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.opendal.spring.boot.actuator.OpenDALHealthIndicator;
 import io.github.opendal.spring.boot.autoconfigure.OpenDALOperatorRegistry;
+import io.github.opendal.spring.boot.core.OpenDALTemplate;
+import io.github.opendal.spring.boot.reactive.ReactiveOpenDALTemplate;
 import io.github.opendal.spring.boot.resource.OpenDALResource;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import org.apache.opendal.AsyncOperator;
 import org.apache.opendal.Operator;
 import org.junit.jupiter.api.Test;
@@ -55,6 +58,12 @@ class OpenDALSpringBootIntegrationTest {
     @Autowired
     private OpenDALHealthIndicator healthIndicator;
 
+    @Autowired
+    private OpenDALTemplate openDALTemplate;
+
+    @Autowired
+    private ReactiveOpenDALTemplate reactiveOpenDALTemplate;
+
     @Value("opendal://integration/welcome.txt")
     private Resource defaultResource;
 
@@ -78,8 +87,18 @@ class OpenDALSpringBootIntegrationTest {
         registry.getOperator("secondary").write("integration/backup.txt", "backup-content");
         assertThat(secondaryResource.getContentAsString(StandardCharsets.UTF_8)).isEqualTo("backup-content");
 
+        SampleRecord record = new SampleRecord("boot-e2e", Instant.parse("2026-12-28T00:00:00Z"));
+        openDALTemplate.ops(SampleRecord.class).write("integration/record.json", record);
+        assertThat(reactiveOpenDALTemplate
+                        .ops(SampleRecord.class)
+                        .read("integration/record.json")
+                        .block())
+                .isEqualTo(record);
+
         assertThat(healthIndicator.health().getStatus()).isEqualTo(Status.UP);
     }
+
+    record SampleRecord(String name, Instant createdAt) {}
 
     @SpringBootApplication
     static class TestApplication {}
