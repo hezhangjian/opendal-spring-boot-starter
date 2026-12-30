@@ -245,6 +245,7 @@ public class OpenDALTemplate implements BeanFactoryAware {
                     "Jackson ObjectMapper is not available; add com.fasterxml.jackson.core:jackson-databind "
                             + "and configure an ObjectMapper bean to use JSON store/read operations.");
         }
+        codec.ensureAvailable();
         return codec;
     }
 

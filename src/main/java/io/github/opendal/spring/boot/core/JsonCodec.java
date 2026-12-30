@@ -21,6 +21,8 @@ package io.github.opendal.spring.boot.core;
  */
 interface JsonCodec {
 
+    void ensureAvailable();
+
     byte[] serialize(Object value);
 
     <T> T deserialize(byte[] content, Class<T> type);

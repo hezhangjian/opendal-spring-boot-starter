@@ -42,6 +42,11 @@ final class JacksonJsonCodec implements JsonCodec {
     }
 
     @Override
+    public void ensureAvailable() {
+        requireObjectMapper();
+    }
+
+    @Override
     public byte[] serialize(Object value) {
         ObjectMapper mapper = requireObjectMapper();
         try {

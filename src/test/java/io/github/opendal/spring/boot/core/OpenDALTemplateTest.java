@@ -268,7 +268,7 @@ class OpenDALTemplateTest {
                     verifyStreamingWorksAndJsonThrowsIllegalState(template.forOperator("archive"));
                 });
 
-        // 2. Jackson on classpath, but no ObjectMapper bean configured in context.
+        // 2. Jackson on classpath, but no ObjectMapper bean configured in context (including named-only registry).
         new ApplicationContextRunner()
                 .withConfiguration(AutoConfigurations.of(OpenDALAutoConfiguration.class))
                 .withPropertyValues("opendal.scheme=memory", "opendal.operators.archive.scheme=memory")
@@ -278,6 +278,14 @@ class OpenDALTemplateTest {
                     verifyStreamingWorksAndJsonThrowsIllegalState(template);
                     verifyStreamingWorksAndJsonThrowsIllegalState(template.forOperator("archive"));
                 });
+
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(OpenDALAutoConfiguration.class))
+                .withPropertyValues("opendal.operators.archive.scheme=memory")
+                .run(context -> assertThatThrownBy(() -> context.getBean(OpenDALTemplate.class)
+                                .forOperator("archive")
+                                .read("missing.json", String.class))
+                        .isInstanceOf(IllegalStateException.class));
 
         // 3. Multiple non-primary ObjectMapper beans (no unique mapper).
         new ApplicationContextRunner()
@@ -339,6 +347,11 @@ class OpenDALTemplateTest {
         UserProfile sample = new UserProfile("NoMapper", 1, Instant.EPOCH);
         assertThatThrownBy(() -> template.store("users/sample.json", sample)).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> template.read("raw/greeting.txt", UserProfile.class))
+                .isInstanceOf(IllegalStateException.class);
+        // Must fail with IllegalStateException before performing storage I/O (not OpenDALException NotFound).
+        assertThatThrownBy(() -> template.read("users/missing.json", UserProfile.class))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> template.read("users/missing.json", String.class))
                 .isInstanceOf(IllegalStateException.class);
     }
 
