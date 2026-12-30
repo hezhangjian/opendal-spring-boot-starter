@@ -17,17 +17,11 @@
 package io.github.opendal.spring.boot.core;
 
 /**
- * Factory resolving {@link OpenDALSerializer} instances for target Java types.
+ * Internal JSON codec abstraction keeping Jackson types out of {@link OpenDALTemplate} signatures.
  */
-@FunctionalInterface
-public interface OpenDALSerializerFactory {
+interface JsonCodec {
 
-    /**
-     * Returns a serializer for the requested type.
-     *
-     * @param type target Java class
-     * @param <T> target type
-     * @return serializer capable of encoding and decoding {@code T}
-     */
-    <T> OpenDALSerializer<T> getSerializer(Class<T> type);
+    byte[] serialize(Object value);
+
+    <T> T deserialize(byte[] content, Class<T> type);
 }

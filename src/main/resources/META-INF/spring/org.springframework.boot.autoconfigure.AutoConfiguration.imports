@@ -1,3 +1,2 @@
 io.github.opendal.spring.boot.autoconfigure.OpenDALAutoConfiguration
-io.github.opendal.spring.boot.reactive.OpenDALReactiveAutoConfiguration
 io.github.opendal.spring.boot.actuator.OpenDALHealthIndicatorAutoConfiguration

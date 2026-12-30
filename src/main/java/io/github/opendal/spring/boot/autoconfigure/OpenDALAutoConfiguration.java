@@ -16,10 +16,6 @@
 
 package io.github.opendal.spring.boot.autoconfigure;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.github.opendal.spring.boot.core.DefaultOpenDALSerializerFactory;
-import io.github.opendal.spring.boot.core.JacksonOpenDALSerializerFactory;
-import io.github.opendal.spring.boot.core.OpenDALSerializerFactory;
 import io.github.opendal.spring.boot.core.OpenDALTemplate;
 import io.github.opendal.spring.boot.resource.OpenDALProtocolResolver;
 import java.util.List;
@@ -35,7 +31,6 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Conditional;
-import org.springframework.context.annotation.Configuration;
 import org.springframework.lang.Nullable;
 
 /**
@@ -102,34 +97,9 @@ public class OpenDALAutoConfiguration {
     }
 
     @Bean
-    @ConditionalOnMissingBean(OpenDALSerializerFactory.class)
-    public OpenDALSerializerFactory defaultOpenDALSerializerFactory() {
-        return new DefaultOpenDALSerializerFactory();
-    }
-
-    @Bean
     @ConditionalOnMissingBean
-    @ConditionalOnBean(Operator.class)
     public OpenDALTemplate openDALTemplate(
-            Operator operator,
-            ObjectProvider<AsyncOperator> asyncOperatorProvider,
-            OpenDALSerializerFactory serializerFactory,
-            ObjectProvider<OpenDALOperatorRegistry> registryProvider) {
-        return new OpenDALTemplate(
-                operator, asyncOperatorProvider.getIfUnique(), serializerFactory, registryProvider.getIfUnique());
-    }
-
-    @Configuration(proxyBeanMethods = false)
-    @ConditionalOnClass(ObjectMapper.class)
-    static class JacksonSerializerConfiguration {
-
-        @Bean
-        @ConditionalOnMissingBean(OpenDALSerializerFactory.class)
-        OpenDALSerializerFactory jacksonOpenDALSerializerFactory(ObjectProvider<ObjectMapper> objectMapperProvider) {
-            ObjectMapper objectMapper = objectMapperProvider.getIfUnique();
-            return objectMapper != null
-                    ? new JacksonOpenDALSerializerFactory(objectMapper)
-                    : new JacksonOpenDALSerializerFactory();
-        }
+            @Nullable Operator defaultOperator, OpenDALOperatorRegistry opendalOperatorRegistry) {
+        return new OpenDALTemplate(defaultOperator, opendalOperatorRegistry);
     }
 }

@@ -19,25 +19,27 @@ package io.github.opendal.spring.boot.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.fasterxml.jackson.annotation.JsonSubTypes;
-import com.fasterxml.jackson.annotation.JsonTypeInfo;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import io.github.opendal.spring.boot.autoconfigure.OpenDALAutoConfiguration;
+import io.github.opendal.spring.boot.autoconfigure.OpenDALOperatorRegistry;
+import io.github.opendal.spring.boot.resource.OpenDALResource;
+import java.io.ByteArrayInputStream;
+import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Instant;
-import java.util.List;
+import java.util.Arrays;
 import java.util.Map;
-import java.util.concurrent.CompletionException;
-import org.apache.opendal.Entry;
-import org.apache.opendal.ListOptions;
-import org.apache.opendal.Metadata;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.opendal.OpenDALException;
 import org.apache.opendal.Operator;
-import org.apache.opendal.ReadOptions;
-import org.apache.opendal.WriteOptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration;
 import org.springframework.boot.test.context.FilteredClassLoader;
@@ -50,139 +52,234 @@ class OpenDALTemplateTest {
 
     public record UserProfile(String userName, int score, Instant updatedAt) {}
 
-    @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, include = JsonTypeInfo.As.PROPERTY, property = "kind")
-    @JsonSubTypes({
-        @JsonSubTypes.Type(value = EmailEvent.class, name = "email"),
-        @JsonSubTypes.Type(value = SmsEvent.class, name = "sms")
-    })
-    sealed interface NotificationEvent permits EmailEvent, SmsEvent {}
-
-    public record EmailEvent(String address) implements NotificationEvent {}
-
-    public record SmsEvent(String phoneNumber) implements NotificationEvent {}
-
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(JacksonAutoConfiguration.class, OpenDALAutoConfiguration.class));
 
     @Test
-    void doesNotCreateTemplateWhenNoOperatorConfigured() {
-        contextRunner.run(context -> {
-            assertThat(context).hasSingleBean(OpenDALSerializerFactory.class);
-            assertThat(context).doesNotHaveBean(OpenDALTemplate.class);
-        });
-    }
-
-    @Test
-    void supportsSyncAndAsyncPojoStringAndByteArrayOperations() {
-        contextRunner.withPropertyValues("opendal.scheme=memory").run(context -> {
-            OpenDALTemplate template = context.getBean(OpenDALTemplate.class);
-            Operator operator = context.getBean(Operator.class);
-
-            // Structured record round-trip (including JavaTime Instant via Spring Boot's ObjectMapper)
-            OpenDALOperations<UserProfile> profileOps = template.ops(UserProfile.class);
-            assertThat(template.ops(UserProfile.class)).isSameAs(profileOps);
-
-            UserProfile alice = new UserProfile("Alice", 42, Instant.parse("2026-12-28T06:00:00Z"));
-            assertThat(profileOps.exists("users/alice.json")).isFalse();
-
-            profileOps.write(
-                    "users/alice.json",
-                    alice,
-                    WriteOptions.builder().contentType("application/json").build());
-            assertThat(profileOps.exists("users/alice.json")).isTrue();
-            assertThat(profileOps.read("users/alice.json")).isEqualTo(alice);
-
-            Metadata stat = profileOps.stat("users/alice.json");
-            assertThat(stat.isFile()).isTrue();
-            assertThat(stat.getContentLength()).isGreaterThan(0L);
-
-            // Async operations
-            UserProfile bob = new UserProfile("Bob", 99, Instant.parse("2026-12-28T07:00:00Z"));
-            profileOps.writeAsync("users/bob.json", bob).join();
-            assertThat(profileOps.existsAsync("users/bob.json").join()).isTrue();
-            assertThat(profileOps.existsAsync("users/missing.json").join()).isFalse();
-            assertThat(profileOps.readAsync("users/bob.json").join()).isEqualTo(bob);
-            assertThat(profileOps.statAsync("users/bob.json").join().isFile()).isTrue();
-
-            List<Entry> listed = profileOps.list(
-                    "users/", ListOptions.builder().recursive(true).build());
-            assertThat(listed).extracting(Entry::getPath).contains("users/alice.json", "users/bob.json");
-            assertThat(profileOps.listAsync("users/").join())
-                    .extracting(Entry::getPath)
-                    .contains("users/alice.json", "users/bob.json");
-
-            // Plain String uses UTF-8 without surrounding JSON quotes
-            OpenDALOperations<String> stringOps = template.ops(String.class);
-            stringOps.write("notes/greeting.txt", "hello opendal");
-            assertThat(new String(operator.read("notes/greeting.txt"), StandardCharsets.UTF_8))
-                    .isEqualTo("hello opendal");
-            assertThat(stringOps.read(
-                            "notes/greeting.txt",
-                            ReadOptions.builder().offset(6L).length(7L).build()))
-                    .isEqualTo("opendal");
-
-            // Raw byte[] pass-through
-            OpenDALOperations<byte[]> byteOps = template.ops(byte[].class);
-            byte[] raw = new byte[] {1, 2, 3, 4};
-            byteOps.writeAsync("raw/bytes.bin", raw).join();
-            assertThat(byteOps.read("raw/bytes.bin")).isEqualTo(raw);
-
-            // Delete sync & async
-            profileOps.delete("users/alice.json");
-            profileOps.deleteAsync("users/bob.json").join();
-            assertThat(profileOps.exists("users/alice.json")).isFalse();
-            assertThat(profileOps.exists("users/bob.json")).isFalse();
-            assertThatThrownBy(() -> profileOps.read("users/alice.json"))
-                    .isInstanceOf(OpenDALException.class)
-                    .extracting(ex -> ((OpenDALException) ex).getCode())
-                    .isEqualTo(OpenDALException.Code.NotFound);
-        });
-    }
-
-    @Test
-    void honorsContextObjectMapperAndSupportsGenericTypeReferences() {
+    void streamsUploadLazilyDownloadsAndLeavesInputStreamOpen(@TempDir Path tempDir) {
         contextRunner
-                .withPropertyValues("opendal.scheme=memory")
-                .withUserConfiguration(SnakeCaseJacksonConfig.class)
+                .withPropertyValues("opendal.scheme=fs", "opendal.options.root=" + tempDir.toAbsolutePath())
                 .run(context -> {
                     OpenDALTemplate template = context.getBean(OpenDALTemplate.class);
                     Operator operator = context.getBean(Operator.class);
-                    ObjectMapper mapper = context.getBean(ObjectMapper.class);
+                    assertThat(template.getOperator()).isSameAs(operator);
 
-                    UserProfile profile = new UserProfile("Charlie", 7, Instant.EPOCH);
-                    template.ops(UserProfile.class).write("users/charlie.json", profile);
+                    // Lazy download does not touch storage until read/inspected.
+                    OpenDALResource lazyHandle = template.download("/blobs/./payload.bin");
+                    assertThat(lazyHandle.getPath()).isEqualTo("blobs/payload.bin");
+                    assertThat(lazyHandle.getOperatorName()).isNull();
+                    assertThat(lazyHandle.getURI()).isEqualTo(URI.create("opendal://blobs/payload.bin"));
+                    assertThat(lazyHandle.exists()).isFalse();
+                    assertThatThrownBy(lazyHandle::getInputStream).isInstanceOf(FileNotFoundException.class);
 
-                    String storedJson = new String(operator.read("users/charlie.json"), StandardCharsets.UTF_8);
-                    assertThat(storedJson).contains("\"user_name\":\"Charlie\"");
+                    // Multi-chunk streaming payload (> 16 KB OperatorOutputStream buffer).
+                    byte[] payload = new byte[48_000];
+                    Arrays.fill(payload, (byte) 'k');
+                    payload[0] = 'S';
+                    payload[payload.length - 1] = 'E';
 
-                    OpenDALOperations<List<UserProfile>> listOps = template.ops(
-                            new JacksonOpenDALSerializer<>(mapper, new TypeReference<List<UserProfile>>() {}));
-                    listOps.write("users/batch.json", List.of(profile));
-                    assertThat(listOps.read("users/batch.json")).containsExactly(profile);
+                    TrackableInputStream source = new TrackableInputStream(payload, -1, null);
+                    OpenDALResource uploaded = template.upload("/blobs//./payload.bin", source);
 
-                    OpenDALOperations<List<NotificationEvent>> polymorphicListOps = template.ops(
-                            new JacksonOpenDALSerializer<>(mapper, new TypeReference<List<NotificationEvent>>() {}));
-                    List<NotificationEvent> events =
-                            List.of(new EmailEvent("alice@example.com"), new SmsEvent("+12025550123"));
-                    polymorphicListOps.write("events/batch.json", events);
-                    assertThat(new String(operator.read("events/batch.json"), StandardCharsets.UTF_8))
-                            .contains("\"kind\":\"email\"")
-                            .contains("\"kind\":\"sms\"");
-                    assertThat(polymorphicListOps.read("events/batch.json")).isEqualTo(events);
+                    assertThat(source.isClosed()).isFalse();
+                    assertThat(uploaded.getPath()).isEqualTo("blobs/payload.bin");
+                    assertThat(uploaded.getOperatorName()).isNull();
+                    assertThat(uploaded.getURI()).isEqualTo(URI.create("opendal://blobs/payload.bin"));
+                    assertThat(uploaded.exists()).isTrue();
+                    assertThat(lazyHandle.exists()).isTrue();
+
+                    try (InputStream in = template.download("blobs/payload.bin").getInputStream()) {
+                        assertThat(in.readAllBytes()).isEqualTo(payload);
+                    }
                 });
     }
 
     @Test
-    void doesNotFailWhenMultipleNonPrimaryObjectMappersExist() {
+    void abortsOutputPreservesFailureAndKeepsSourceOpenWhenUploadFailsMidStream(@TempDir Path tempDir) {
+        contextRunner
+                .withPropertyValues(
+                        "opendal.scheme=memory",
+                        "opendal.operators.disk.scheme=fs",
+                        "opendal.operators.disk.options.root=" + tempDir.toAbsolutePath())
+                .run(context -> {
+                    OpenDALTemplate memoryTemplate = context.getBean(OpenDALTemplate.class);
+                    OpenDALTemplate diskTemplate = memoryTemplate.forOperator("disk");
+
+                    // Case 1: Checked IOException after buffered bytes (< 16 KB) on memory backend.
+                    IOException ioFailure = new IOException("source read failed after 4KB");
+                    byte[] smallPrefix = new byte[8_192];
+                    Arrays.fill(smallPrefix, (byte) 'a');
+                    TrackableInputStream failingIoStream = new TrackableInputStream(smallPrefix, 4_096, ioFailure);
+
+                    assertThatThrownBy(() -> memoryTemplate.upload("partial/buffered.bin", failingIoStream))
+                            .isInstanceOf(UncheckedIOException.class)
+                            .hasCause(ioFailure);
+                    assertThat(failingIoStream.isClosed()).isFalse();
+                    assertThat(memoryTemplate.download("partial/buffered.bin").exists())
+                            .isFalse();
+
+                    // Case 2: Checked IOException after multiple native flushes (> 16 KB) on memory backend
+                    // (which only commits on writer close) and on fs backend (where abort() discards the
+                    // buffered tail and attaches backend Unsupported cleanup as a suppressed exception).
+                    IOException flushedIoFailure = new IOException("memory source failed after 36KB");
+                    byte[] largePrefix = new byte[48_000];
+                    Arrays.fill(largePrefix, (byte) 'b');
+                    TrackableInputStream failingFlushedMemoryStream =
+                            new TrackableInputStream(largePrefix, 36_000, flushedIoFailure);
+
+                    assertThatThrownBy(() -> memoryTemplate.upload("partial/flushed.bin", failingFlushedMemoryStream))
+                            .isInstanceOf(UncheckedIOException.class)
+                            .hasCause(flushedIoFailure);
+                    assertThat(failingFlushedMemoryStream.isClosed()).isFalse();
+                    assertThat(memoryTemplate.download("partial/flushed.bin").exists())
+                            .isFalse();
+
+                    IOException fsIoFailure = new IOException("disk source failed after 36KB");
+                    TrackableInputStream failingFsStream = new TrackableInputStream(largePrefix, 36_000, fsIoFailure);
+
+                    assertThatThrownBy(() -> diskTemplate.upload("partial/flushed.bin", failingFsStream))
+                            .isInstanceOf(UncheckedIOException.class)
+                            .hasCause(fsIoFailure);
+                    assertThat(failingFsStream.isClosed()).isFalse();
+                    // Buffered tail (36,000 - 32,768 = 3,232 bytes) was discarded by abort() rather than flushed on
+                    // close().
+                    assertThat(diskTemplate.download("partial/flushed.bin").contentLength())
+                            .isLessThan(36_000L);
+
+                    // Case 3: RuntimeException from source stream is rethrown directly without wrapping.
+                    IllegalStateException runtimeFailure = new IllegalStateException("corrupt upstream chunk");
+                    TrackableInputStream failingRuntimeStream =
+                            new TrackableInputStream(smallPrefix, 2_048, runtimeFailure);
+
+                    assertThatThrownBy(() -> memoryTemplate.upload("partial/runtime.bin", failingRuntimeStream))
+                            .isSameAs(runtimeFailure);
+                    assertThat(failingRuntimeStream.isClosed()).isFalse();
+                    assertThat(memoryTemplate.download("partial/runtime.bin").exists())
+                            .isFalse();
+                });
+    }
+
+    @Test
+    void storesAndReadsJsonAndSharesConfiguredObjectMapperAcrossNamedTemplates() {
+        contextRunner
+                .withPropertyValues("opendal.scheme=memory", "opendal.operators.archive.scheme=memory")
+                .withUserConfiguration(SnakeCaseJacksonConfig.class)
+                .run(context -> {
+                    OpenDALTemplate defaultTemplate = context.getBean(OpenDALTemplate.class);
+                    OpenDALTemplate archiveTemplate = defaultTemplate.forOperator("archive");
+                    assertThat(defaultTemplate.forOperator("archive")).isSameAs(archiveTemplate);
+
+                    UserProfile alice = new UserProfile("Alice", 42, Instant.parse("2026-12-30T06:00:00Z"));
+                    OpenDALResource defaultRes = defaultTemplate.store("/users/./alice.json", alice);
+                    assertThat(defaultRes.getPath()).isEqualTo("users/alice.json");
+                    assertThat(defaultRes.getOperatorName()).isNull();
+                    assertThat(defaultRes.getURI()).isEqualTo(URI.create("opendal://users/alice.json"));
+                    assertThat(defaultRes.getContentAsString(StandardCharsets.UTF_8))
+                            .contains("\"user_name\":\"Alice\"");
+                    assertThat(defaultTemplate.read("/users//alice.json", UserProfile.class))
+                            .isEqualTo(alice);
+
+                    UserProfile bob = new UserProfile("Bob", 99, Instant.parse("2026-12-30T07:00:00Z"));
+                    OpenDALResource archiveRes = archiveTemplate.store("/snapshots/./bob.json", bob);
+                    assertThat(archiveRes.getPath()).isEqualTo("snapshots/bob.json");
+                    assertThat(archiveRes.getOperatorName()).isEqualTo("archive");
+                    assertThat(archiveRes.getURI()).isEqualTo(URI.create("opendal+archive://snapshots/bob.json"));
+                    assertThat(archiveRes.getContentAsString(StandardCharsets.UTF_8))
+                            .contains("\"user_name\":\"Bob\"");
+                    assertThat(archiveTemplate.read("snapshots/bob.json", UserProfile.class))
+                            .isEqualTo(bob);
+
+                    assertThat(defaultTemplate.download("snapshots/bob.json").exists())
+                            .isFalse();
+                    assertThatThrownBy(() -> defaultTemplate.read("users/missing.json", UserProfile.class))
+                            .isInstanceOf(OpenDALException.class)
+                            .extracting(ex -> ((OpenDALException) ex).getCode())
+                            .isEqualTo(OpenDALException.Code.NotFound);
+                });
+    }
+
+    @Test
+    void supportsRegistryWithOnlyNamedOperatorsAndNoDefaultOperatorBean() {
+        contextRunner
+                .withPropertyValues(
+                        "opendal.operators.primary.scheme=memory", "opendal.operators.archive.scheme=memory")
+                .withUserConfiguration(SnakeCaseJacksonConfig.class)
+                .run(context -> {
+                    assertThat(context).doesNotHaveBean(Operator.class);
+                    assertThat(context).hasSingleBean(OpenDALOperatorRegistry.class);
+                    assertThat(context).hasSingleBean(OpenDALTemplate.class);
+
+                    OpenDALTemplate rootTemplate = context.getBean(OpenDALTemplate.class);
+                    assertThatThrownBy(rootTemplate::getOperator)
+                            .isInstanceOf(IllegalStateException.class)
+                            .hasMessageContaining("No default OpenDAL Operator");
+                    assertThatThrownBy(() -> rootTemplate.download("a.txt")).isInstanceOf(IllegalStateException.class);
+                    assertThatThrownBy(() -> rootTemplate.upload("a.txt", new ByteArrayInputStream(new byte[] {1})))
+                            .isInstanceOf(IllegalStateException.class);
+                    assertThatThrownBy(
+                                    () -> rootTemplate.store("a.json", new UserProfile("NoDefault", 1, Instant.EPOCH)))
+                            .isInstanceOf(IllegalStateException.class);
+                    assertThatThrownBy(() -> rootTemplate.read("a.json", UserProfile.class))
+                            .isInstanceOf(IllegalStateException.class);
+
+                    // Named templates work without any default Operator bean.
+                    OpenDALTemplate archive = rootTemplate.forOperator("archive");
+                    OpenDALResource uploaded = archive.upload(
+                            "/raw/hello.txt", new ByteArrayInputStream("named-only".getBytes(StandardCharsets.UTF_8)));
+                    assertThat(uploaded.getPath()).isEqualTo("raw/hello.txt");
+                    assertThat(uploaded.getOperatorName()).isEqualTo("archive");
+                    assertThat(uploaded.getURI()).isEqualTo(URI.create("opendal+archive://raw/hello.txt"));
+                    assertThat(archive.download("raw/hello.txt").getContentAsString(StandardCharsets.UTF_8))
+                            .isEqualTo("named-only");
+
+                    UserProfile profile = new UserProfile("NamedUser", 88, Instant.EPOCH);
+                    OpenDALResource stored = archive.store("profiles/u1.json", profile);
+                    assertThat(stored.getOperatorName()).isEqualTo("archive");
+                    assertThat(stored.getContentAsString(StandardCharsets.UTF_8))
+                            .contains("\"user_name\":\"NamedUser\"");
+                    assertThat(archive.read("profiles/u1.json", UserProfile.class))
+                            .isEqualTo(profile);
+
+                    // Programmatic construction directly from a named-only registry also works.
+                    OpenDALOperatorRegistry registry = context.getBean(OpenDALOperatorRegistry.class);
+                    OpenDALTemplate manualTemplate = new OpenDALTemplate(registry);
+                    assertThat(manualTemplate
+                                    .forOperator("archive")
+                                    .download("raw/hello.txt")
+                                    .getContentAsString(StandardCharsets.UTF_8))
+                            .isEqualTo("named-only");
+                    assertThatThrownBy(() ->
+                                    manualTemplate.forOperator("archive").read("profiles/u1.json", UserProfile.class))
+                            .isInstanceOf(IllegalStateException.class);
+                });
+    }
+
+    @Test
+    void failsOnlyJsonCallsWithIllegalStateExceptionWhenJacksonOrMapperAbsent() {
+        // 1. Jackson completely absent from classpath.
         new ApplicationContextRunner()
                 .withConfiguration(AutoConfigurations.of(OpenDALAutoConfiguration.class))
-                .withUserConfiguration(TwoNonPrimaryObjectMappersConfig.class)
+                .withClassLoader(new FilteredClassLoader("com.fasterxml.jackson"))
+                .withPropertyValues("opendal.scheme=memory", "opendal.operators.archive.scheme=memory")
                 .run(context -> {
                     assertThat(context).hasNotFailed();
-                    assertThat(context).hasSingleBean(OpenDALSerializerFactory.class);
-                    assertThat(context).doesNotHaveBean(OpenDALTemplate.class);
+                    OpenDALTemplate template = context.getBean(OpenDALTemplate.class);
+                    verifyStreamingWorksAndJsonThrowsIllegalState(template);
+                    verifyStreamingWorksAndJsonThrowsIllegalState(template.forOperator("archive"));
                 });
 
+        // 2. Jackson on classpath, but no ObjectMapper bean configured in context.
+        new ApplicationContextRunner()
+                .withConfiguration(AutoConfigurations.of(OpenDALAutoConfiguration.class))
+                .withPropertyValues("opendal.scheme=memory", "opendal.operators.archive.scheme=memory")
+                .run(context -> {
+                    assertThat(context).hasNotFailed();
+                    OpenDALTemplate template = context.getBean(OpenDALTemplate.class);
+                    verifyStreamingWorksAndJsonThrowsIllegalState(template);
+                    verifyStreamingWorksAndJsonThrowsIllegalState(template.forOperator("archive"));
+                });
+
+        // 3. Multiple non-primary ObjectMapper beans (no unique mapper).
         new ApplicationContextRunner()
                 .withConfiguration(AutoConfigurations.of(OpenDALAutoConfiguration.class))
                 .withUserConfiguration(TwoNonPrimaryObjectMappersConfig.class)
@@ -190,12 +287,10 @@ class OpenDALTemplateTest {
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     OpenDALTemplate template = context.getBean(OpenDALTemplate.class);
-                    UserProfile profile = new UserProfile("Dana", 11, Instant.EPOCH);
-                    template.ops(UserProfile.class).write("users/dana.json", profile);
-                    assertThat(template.ops(UserProfile.class).read("users/dana.json"))
-                            .isEqualTo(profile);
+                    verifyStreamingWorksAndJsonThrowsIllegalState(template);
                 });
 
+        // 4. Multiple ObjectMapper beans with one @Primary uses the primary mapper.
         new ApplicationContextRunner()
                 .withConfiguration(AutoConfigurations.of(OpenDALAutoConfiguration.class))
                 .withUserConfiguration(PrimaryAndSecondaryObjectMappersConfig.class)
@@ -203,87 +298,110 @@ class OpenDALTemplateTest {
                 .run(context -> {
                     assertThat(context).hasNotFailed();
                     OpenDALTemplate template = context.getBean(OpenDALTemplate.class);
-                    Operator operator = context.getBean(Operator.class);
                     UserProfile profile = new UserProfile("Eli", 15, Instant.EPOCH);
-                    template.ops(UserProfile.class).write("users/eli.json", profile);
-                    assertThat(new String(operator.read("users/eli.json"), StandardCharsets.UTF_8))
+                    OpenDALResource stored = template.store("users/eli.json", profile);
+                    assertThat(stored.getContentAsString(StandardCharsets.UTF_8))
                             .contains("\"user_name\":\"Eli\"");
+                    assertThat(template.read("users/eli.json", UserProfile.class))
+                            .isEqualTo(profile);
                 });
     }
 
     @Test
-    void resolvesNamedOperatorsAndCachesNamedTemplates() {
-        contextRunner
-                .withPropertyValues("opendal.scheme=memory", "opendal.operators.archive.scheme=memory")
-                .run(context -> {
-                    OpenDALTemplate defaultTemplate = context.getBean(OpenDALTemplate.class);
-                    OpenDALTemplate archiveTemplate = defaultTemplate.forOperator("archive");
-                    assertThat(defaultTemplate.forOperator("archive")).isSameAs(archiveTemplate);
+    void validatesStandaloneOperatorTemplateAndPathConstraints() throws IOException {
+        try (Operator operator = Operator.of("memory", Map.of())) {
+            OpenDALTemplate standalone = new OpenDALTemplate(operator);
+            standalone.upload("plain.txt", new ByteArrayInputStream("standalone".getBytes(StandardCharsets.UTF_8)));
+            assertThat(standalone.download("plain.txt").getContentAsString(StandardCharsets.UTF_8))
+                    .isEqualTo("standalone");
 
-                    defaultTemplate.ops(String.class).write("key.txt", "from-default");
-                    archiveTemplate.ops(String.class).write("key.txt", "from-archive");
-
-                    assertThat(defaultTemplate.ops(String.class).read("key.txt"))
-                            .isEqualTo("from-default");
-                    assertThat(archiveTemplate.ops(String.class).read("key.txt"))
-                            .isEqualTo("from-archive");
-
-                    assertThatThrownBy(() -> defaultTemplate.forOperator("missing"))
-                            .isInstanceOf(IllegalArgumentException.class)
-                            .hasMessageContaining("missing");
-                });
-    }
-
-    @Test
-    void fallsBackToDefaultSerializerFactoryWhenJacksonAbsent() {
-        new ApplicationContextRunner()
-                .withConfiguration(AutoConfigurations.of(OpenDALAutoConfiguration.class))
-                .withClassLoader(new FilteredClassLoader("com.fasterxml.jackson"))
-                .withPropertyValues("opendal.scheme=memory")
-                .run(context -> {
-                    assertThat(context.getBean(OpenDALSerializerFactory.class))
-                            .isInstanceOf(DefaultOpenDALSerializerFactory.class);
-
-                    OpenDALTemplate template = context.getBean(OpenDALTemplate.class);
-                    template.ops(String.class).write("plain.txt", "no-jackson");
-                    assertThat(template.ops(String.class).read("plain.txt")).isEqualTo("no-jackson");
-
-                    assertThatThrownBy(() -> template.ops(UserProfile.class))
-                            .isInstanceOf(OpenDALSerializationException.class)
-                            .hasMessageContaining("jackson-databind");
-                });
-    }
-
-    @Test
-    void handlesBlockingOnlyCustomOperatorAndFailedAsyncSerialization() {
-        contextRunner.withUserConfiguration(BlockingOnlyOperatorConfig.class).run(context -> {
-            OpenDALTemplate template = context.getBean(OpenDALTemplate.class);
-            template.ops(String.class).write("sync.txt", "ok");
-            assertThat(template.ops(String.class).read("sync.txt")).isEqualTo("ok");
-
-            assertThatThrownBy(() -> template.ops(String.class).readAsync("sync.txt"))
+            assertThatThrownBy(() -> standalone.forOperator("any"))
                     .isInstanceOf(IllegalStateException.class)
-                    .hasMessageContaining("No OpenDAL AsyncOperator");
-        });
+                    .hasMessageContaining("No OpenDALOperatorRegistry");
+            assertThatThrownBy(() -> standalone.store("x.json", Map.of("k", "v")))
+                    .isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> standalone.upload("", new ByteArrayInputStream(new byte[0])))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> standalone.upload("dir/", new ByteArrayInputStream(new byte[0])))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> standalone.download("../escape.txt")).isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThatThrownBy(() -> new OpenDALTemplate(null, null)).isInstanceOf(IllegalArgumentException.class);
+    }
 
-        contextRunner.withPropertyValues("opendal.scheme=memory").run(context -> {
-            OpenDALTemplate template = context.getBean(OpenDALTemplate.class);
-            OpenDALOperations<String> failingOps = template.ops(new OpenDALSerializer<>() {
-                @Override
-                public byte[] serialize(String value) {
-                    throw new OpenDALSerializationException("boom");
-                }
+    private static void verifyStreamingWorksAndJsonThrowsIllegalState(OpenDALTemplate template) throws IOException {
+        OpenDALResource resource =
+                template.upload("raw/greeting.txt", new ByteArrayInputStream("hello".getBytes(StandardCharsets.UTF_8)));
+        assertThat(resource.exists()).isTrue();
+        assertThat(template.download("raw/greeting.txt").getContentAsString(StandardCharsets.UTF_8))
+                .isEqualTo("hello");
 
-                @Override
-                public String deserialize(byte[] bytes) {
-                    return new String(bytes, StandardCharsets.UTF_8);
-                }
-            });
+        UserProfile sample = new UserProfile("NoMapper", 1, Instant.EPOCH);
+        assertThatThrownBy(() -> template.store("users/sample.json", sample)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> template.read("raw/greeting.txt", UserProfile.class))
+                .isInstanceOf(IllegalStateException.class);
+    }
 
-            assertThatThrownBy(() -> failingOps.writeAsync("bad.txt", "x").join())
-                    .isInstanceOf(CompletionException.class)
-                    .hasCauseInstanceOf(OpenDALSerializationException.class);
-        });
+    private static final class TrackableInputStream extends InputStream {
+
+        private final byte[] data;
+        private final int failAtOffset;
+        private final Throwable failure;
+        private final AtomicBoolean closed = new AtomicBoolean(false);
+        private int position = 0;
+
+        private TrackableInputStream(byte[] data, int failAtOffset, Throwable failure) {
+            this.data = data;
+            this.failAtOffset = failAtOffset;
+            this.failure = failure;
+        }
+
+        boolean isClosed() {
+            return closed.get();
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] one = new byte[1];
+            int n = read(one, 0, 1);
+            return n == -1 ? -1 : (one[0] & 0xFF);
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (failAtOffset >= 0 && position >= failAtOffset) {
+                throwFailure();
+            }
+            if (position >= data.length) {
+                return -1;
+            }
+            int limit = failAtOffset >= 0 ? Math.min(data.length, failAtOffset) : data.length;
+            int toCopy = Math.min(len, limit - position);
+            if (toCopy <= 0) {
+                throwFailure();
+            }
+            System.arraycopy(data, position, b, off, toCopy);
+            position += toCopy;
+            return toCopy;
+        }
+
+        private void throwFailure() throws IOException {
+            if (failure instanceof IOException ioEx) {
+                throw ioEx;
+            }
+            if (failure instanceof RuntimeException runtimeEx) {
+                throw runtimeEx;
+            }
+            if (failure instanceof Error err) {
+                throw err;
+            }
+            throw new IOException(failure);
+        }
+
+        @Override
+        public void close() {
+            closed.set(true);
+        }
     }
 
     @Configuration(proxyBeanMethods = false)
@@ -294,15 +412,6 @@ class OpenDALTemplateTest {
             return new ObjectMapper()
                     .findAndRegisterModules()
                     .setPropertyNamingStrategy(PropertyNamingStrategies.SNAKE_CASE);
-        }
-    }
-
-    @Configuration(proxyBeanMethods = false)
-    static class BlockingOnlyOperatorConfig {
-
-        @Bean(destroyMethod = "close")
-        Operator customOperator() {
-            return Operator.of("memory", Map.of());
         }
     }
 
